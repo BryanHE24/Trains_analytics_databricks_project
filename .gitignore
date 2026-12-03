@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+app/node_modules/
+
+# Build output
+app/dist/
+
+# Local environment secrets (never commit)
+.env
+.env.*
+!.env.example
+
+# Temporary & OS files
+.ace-temp/
+*.log
+.DS_Store
+Thumbs.db
