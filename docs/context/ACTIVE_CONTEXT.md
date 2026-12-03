@@ -1,47 +1,48 @@
 # Active Context: Session Handoff
 
 **Last Updated:** 2026-12-03
-**Session Focus:** Rail Analytics App — Task 1 live local Gold API verified; awaiting backend milestone commit before React dashboard
+**Session Focus:** Rail Analytics App — Milestones 1 & 2 complete and locally verified against live Gold data
 
 ## Completed
 
-- Approved the live-data-first plan in `docs/planning/implementation_plan.md` (no sample-data task; live `rail_analytics.gold.train_service_performance` is the sole data source).
-- Implemented **Task 1** in `app/` as a plain JavaScript (ESM) Express backend:
-  - `app/app.yaml`: starts `npm run start` and binds `DATABRICKS_WAREHOUSE_ID` via `valueFrom: "sql-warehouse"`.
-  - `app/package.json` & `app/package-lock.json`: Express 4 (`^4.21.2`) and Node built-in test runner (`npm test`).
-  - `app/server/databricks-sql.js`: OAuth M2M token acquisition/caching (`DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`, `scope: "sql:read:restricted-query"`), SQL Statement Execution API (`POST /api/2.0/sql/statements`), `PENDING`/`RUNNING` statement polling with timeout + best-effort cancel, multi-chunk result retrieval, Gold row mapping (`trip_id`, `route_name`, `service_date` as `YYYY-MM-DD`, `performance_status`, numeric `delay_minutes` with `null` preserved), and secret-free error surfacing.
-  - `app/server/index.js`: read-only `GET /api/train-performance` returning `{ "source": "gold", "trips": [...] }` with `Cache-Control: no-store`, security headers, and `0.0.0.0:$DATABRICKS_APP_PORT` binding.
-  - `app/test/train-performance.test.js`: 9 automated unit/HTTP tests covering config validation, OAuth caching & 401 refresh, statement polling, multi-chunk fetching, empty tables, null delay preservation, error sanitization, and Express headers/contract.
-  - `.gitignore`: excludes `node_modules/`, `app/node_modules/`, `app/dist/`, `.env`, `.env.*` (including `app/server/.env.local`), and `.ace-temp/`.
-- Preserved `.aceconfig` and all notebooks under `Notebooks/` untouched.
+- **Milestone 1 (`9998828` — `Implement and verify live Databricks Gold API`):**
+  - Implemented plain JavaScript Express backend in `app/` with `GET /api/train-performance` reading `rail_analytics.gold.train_service_performance` live via Databricks SQL Statement Execution REST API (OAuth M2M with `scope: "sql:read:restricted-query"`, polling, multi-chunk pagination, `YYYY-MM-DD` dates, numeric delays, preserved `null` delays, and credential-safe error surfacing).
+  - Verified locally against live Gold (6 records) using gitignored `app/server/.env.local`.
+- **Milestone 2 (`Build React dashboard for live Gold data`):**
+  - Built single-page React + Vite dashboard in `app/` (`index.html`, `vite.config.js`, `src/main.jsx`, `src/App.jsx`, `src/metrics.js`, `src/styles.css`, `test/metrics.test.js`) with dark charcoal gradient surfaces, hairline borders, compact tabular typography, and restrained orange accents.
+  - Configured Vite dev proxy `/api` → `http://localhost:8000` and updated `app/server/index.js` to serve built static assets from `app/dist/` alongside `GET /api/train-performance`.
+  - Implemented `Total trips` and `On-time rate` (`on_time / (on_time + late)`) cards, trip records table (`Trip ID`, `Route`, `Service Date`, `Delay`, `Status`) displaying `—` for `null` delays, plus loading, empty, and error states.
+- Preserved `.aceconfig` and all Databricks notebooks under `Notebooks/` untouched.
 
 ## Verification Status
 
 ### Local Verification (Completed — 2026-12-03)
 
-- **Live Gold API verification:** Local `GET /api/train-performance` returned **6 live Gold records** from `rail_analytics.gold.train_service_performance` using the external Databricks service principal (OAuth M2M with `sql:read:restricted-query` scope) and configured SQL warehouse. Credentials remain server-side in gitignored `app/server/.env.local`.
-- **Dependency install & audit:** `npm.cmd install` in `app/` installed 68 packages with `0 vulnerabilities`.
-- **Automated backend tests:** `npm.cmd test` in `app/` (`node --test test/*.test.js` on Node `v24.12.0`) — **9/9 passing**.
-- **Syntax checks:** `node --check server/index.js` and `node --check server/databricks-sql.js` — **passed**.
-- **Secret hygiene check:** Verified via `git check-ignore -v` that `app/server/.env.local` and `app/node_modules/` are ignored by `.gitignore`, and confirmed no credentials appear in tracked/stageable files.
+- **Automated tests:** `cd app && npm.cmd test` — **14/14 passing** (9 backend SQL/Express tests + 5 frontend metrics/formatting tests), `0` npm audit vulnerabilities.
+- **Production build:** `cd app && npm.cmd run build` (`vite build`) — **passed** in 585ms (`app/dist/index.html`, CSS, JS bundle; ignored by `.gitignore`).
+- **Live Gold API & Vite proxy verification:**
+  - Confirmed Vite dev server (`http://localhost:5173/`) returns `200 OK` and proxies `GET /api/train-performance` to running `localhost:8000`.
+  - Confirmed live Gold baseline: **6 trips**, **50% on-time rate** (`2` `on_time` / `4` completed), **trip 105** on **Central Line** (`2026-12-01`) marked **Late** with a **12 min** delay, and `null` delays on trips `103` (`Canceled`) and `106` (`In progress`) rendered as `—`.
+  - Confirmed Express serves the built `app/dist/index.html` cleanly alongside `GET /api/train-performance`.
+- **Secret hygiene:** `app/server/.env.local`, `app/server/.env.local-example`, `app/node_modules/`, and `app/dist/` remain ignored by `.gitignore` and excluded from commits.
 
 ### Deployed Verification (Pending — Next Milestone)
 
-- [ ] Deployment verification deferred to the deployment milestone (after the React dashboard milestone is built and committed).
+- [ ] Push local commits to GitHub (handled by user).
+- [ ] Deploy application (Vercel / Databricks Apps deployment deferred to next milestone) and verify live Gold data and pipeline-refresh updates in the deployed environment.
 
 ## Current State
 
-- **Task 1 (Express live Gold endpoint):** Implemented, unit-tested, and locally verified against live Gold (6 records). Ready for user's backend milestone commit (`"Implement and verify live Databricks Gold API"`).
-- **Task 2 (React dashboard with Vite):** Paused until user confirms the backend commit.
-- **Git:** Uncommitted local changes ready for user to stage and commit.
+- Both local milestones are implemented, verified against live Databricks Gold data, and committed locally on `master`.
+- Ready for user to push to GitHub and proceed to deployment in the next milestone.
 
 ## Next Steps
 
-1. User stages and commits the backend milestone + local verification (`"Implement and verify live Databricks Gold API"`), keeping `.env*` files out of Git.
-2. After confirmation, implement the React + Vite dashboard in `app/` (proxying `/api` to `localhost:8000`, showing Total trips, On-time rate `on_time / (on_time + late)`, trip table with `—` for missing delays, and loading/empty/error states).
-3. Verify the React dashboard against the running local backend (expecting 6 trips, 50% on-time rate, trip 105 Late with 12-minute delay) and run `npm run build`.
+1. Push local commits on `master` to GitHub.
+2. Prepare and execute the deployment milestone (keeping credentials strictly in server-side environment configuration).
+3. Verify a live Bronze → Silver → Gold pipeline update refreshes the deployed React dashboard without app code changes.
 
 ## Blockers/Issues
 
-- No blockers. Note for Windows PowerShell: `npm.ps1` is blocked by execution policy, so use `npm.cmd` locally in PowerShell.
-- `.aceconfig` was intentionally left as-is per user instruction.
+- None. Note for Windows PowerShell: use `npm.cmd` when PowerShell blocks `npm.ps1`.
+- `.aceconfig` was intentionally left as-is.

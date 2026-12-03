@@ -1,4 +1,5 @@
 import express from "express";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -8,6 +9,8 @@ import {
 
 const DEFAULT_PORT = 8000;
 const BIND_HOST = "0.0.0.0";
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DIST_DIR = path.resolve(SERVER_DIR, "..", "dist");
 
 function writeLog(stream, payload) {
   stream.write(`${JSON.stringify({ timestamp: new Date().toISOString(), ...payload })}\n`);
@@ -68,6 +71,18 @@ export function createApp(options = {}) {
       });
     }
   });
+
+  const distDir = options.distDir ?? DEFAULT_DIST_DIR;
+  const indexHtmlPath = path.join(distDir, "index.html");
+  if (fs.existsSync(indexHtmlPath)) {
+    app.use(express.static(distDir));
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api")) {
+        return next();
+      }
+      return res.sendFile(indexHtmlPath);
+    });
+  }
 
   return app;
 }
