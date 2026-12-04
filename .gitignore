@@ -4,6 +4,8 @@ app/node_modules/
 
 # Build output
 app/dist/
+.vercel
+app/.vercel
 
 # Local environment secrets (never commit)
 .env

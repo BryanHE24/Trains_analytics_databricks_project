@@ -8,6 +8,8 @@ import {
   normalizeHost,
 } from "../server/databricks-sql.js";
 import { createApp } from "../server/index.js";
+import { createTrainPerformanceHandler } from "../server/train-performance-handler.js";
+import vercelHandler from "../api/train-performance.js";
 
 const SAMPLE_ENV = {
   DATABRICKS_HOST: "adb-1234567890.12.azuredatabricks.net",
@@ -110,6 +112,7 @@ test("SQL client polls PENDING/RUNNING statements, fetches multiple result chunk
 
     if (url.endsWith("/oidc/v1/token")) {
       tokenCount += 1;
+      assert.match(String(init.body), /scope=sql%3Aread%3Arestricted-query/);
       return jsonResponse({
         access_token: `oauth-token-${tokenCount}`,
         expires_in: 3600,
@@ -422,4 +425,60 @@ test("Express GET /api/train-performance surfaces config and Databricks errors c
     assert.match(payload.error.message, /DATABRICKS_HOST/);
     assert.match(payload.error.message, /DATABRICKS_WAREHOUSE_ID/);
   });
+});
+
+function createMockVercelResponse() {
+  const headers = new Map();
+  let statusCode = 200;
+  let body;
+  return {
+    setHeader(name, value) {
+      headers.set(name.toLowerCase(), value);
+    },
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(payload) {
+      body = payload;
+      return this;
+    },
+    get result() {
+      return { statusCode, headers, body };
+    },
+  };
+}
+
+test("Shared Vercel Node.js handler returns Gold contract with security headers and rejects non-GET methods", async () => {
+  const sampleTrips = [
+    {
+      trip_id: 105,
+      route_name: "Central Line",
+      service_date: "2026-12-01",
+      performance_status: "late",
+      delay_minutes: 12,
+    },
+  ];
+
+  const handler = createTrainPerformanceHandler({
+    fetchTrips: async () => sampleTrips,
+  });
+
+  const getRes = createMockVercelResponse();
+  await handler({ method: "GET" }, getRes);
+  assert.equal(getRes.result.statusCode, 200);
+  assert.equal(getRes.result.headers.get("cache-control"), "no-store");
+  assert.equal(getRes.result.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(getRes.result.headers.get("x-frame-options"), "DENY");
+  assert.deepEqual(getRes.result.body, {
+    source: "gold",
+    trips: sampleTrips,
+  });
+
+  const postRes = createMockVercelResponse();
+  await vercelHandler({ method: "POST" }, postRes);
+  assert.equal(postRes.result.statusCode, 405);
+  assert.equal(postRes.result.headers.get("allow"), "GET");
+  assert.equal(postRes.result.headers.get("cache-control"), "no-store");
+  assert.equal(postRes.result.body.error.code, "METHOD_NOT_ALLOWED");
 });
