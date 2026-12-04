@@ -1,59 +1,49 @@
 # Active Context: Session Handoff
 
 **Last Updated:** 2026-12-04
-**Session Focus:** Rail Analytics App — Prepared `app/` for Vercel Preview deployment (local verification passed; hosted verification pending)
+**Session Focus:** Added retry-safe Lakeflow Job trip generator (`Notebooks/00_generate_trips.ipynb`) and documented OAuth-only Lakebase auth & DAG dependencies
 
 ## Completed
 
-- **Milestone 1 (`9998828` — `Implement and verify live Databricks Gold API`):**
-  - Implemented Express backend in `app/` with `GET /api/train-performance` reading `rail_analytics.gold.train_service_performance` live via the Databricks SQL Statement Execution REST API (OAuth M2M with `scope: "sql:read:restricted-query"`).
-- **Milestone 2 (`fbb2f12` — `Build React dashboard for live Gold data`):**
-  - Built single-page React + Vite dashboard in `app/` (`Total trips`, `On-time rate`, trip records table, dark charcoal styling, Vite dev proxy `/api` → `localhost:8000`).
-- **Milestone 3 (`Prepare train dashboard for Vercel deployment`):**
-  - Extracted the shared request handler into `app/server/train-performance-handler.js` (`applySecurityHeaders`, `createTrainPerformanceHandler`, `writeLog`) so Express and Vercel execute the exact same handler, response contract (`{ "source": "gold", "trips": [...] }`), error handling, and `createDatabricksSqlClient()`.
-  - Updated `app/server/index.js` to reuse `app/server/train-performance-handler.js` without changing local Express or Databricks Apps behavior.
-  - Added Vercel Node.js serverless function `app/api/train-performance.js` exporting the shared handler (read-only `GET`, `405 Method Not Allowed` for non-`GET`, `Cache-Control: no-store`, security headers).
-  - Added `app/vercel.json` configuring Vite build (`buildCommand: "npm run build"`, `outputDirectory: "dist"`), `api/train-performance.js` (`maxDuration: 60`), and SPA fallback rewrite excluding `/api/*`.
-  - Added `.vercel` and `app/.vercel` to `.gitignore`.
-  - Preserved `app/src/*` dashboard design, `app/server/databricks-sql.js` (including `scope: "sql:read:restricted-query"`), `.aceconfig`, and all notebooks under `Notebooks/` untouched.
-
-## Required Server-Side Environment Variables (Vercel Project Settings)
-
-Configure these four server-side variables in Vercel (**Preview** and/or **Production** scopes — never prefix with `VITE_` and never commit values to Git):
-
-- `DATABRICKS_HOST` = `<your-databricks-workspace-url>`
-- `DATABRICKS_CLIENT_ID` = `<your-service-principal-client-id>`
-- `DATABRICKS_CLIENT_SECRET` = `<your-service-principal-client-secret>`
-- `DATABRICKS_WAREHOUSE_ID` = `<your-sql-warehouse-id>`
+- **Milestone 1 (`9998828` — `Implement and verify live Databricks Gold API`):** Express backend reading live `rail_analytics.gold.train_service_performance` via SQL Statement Execution API (OAuth M2M `sql:read:restricted-query`).
+- **Milestone 2 (`fbb2f12` — `Build React dashboard for live Gold data`):** Single-page React + Vite dashboard in `app/`.
+- **Milestone 3 (`044e60c` — `Prepare train dashboard for Vercel deployment`):** Shared request handler (`app/server/train-performance-handler.js`), Vercel Node.js function (`app/api/train-performance.js`), and `app/vercel.json`.
+- **Milestone 4 (`Add retry-safe train trip generator`):**
+  - Created `Notebooks/00_generate_trips.ipynb` as Task 1 of the Lakeflow Job DAG: **`generate_trips → ingest_bronze → transform_silver → build_gold`**.
+  - Generates one deterministic, Silver-valid synthetic trip per run in PostgreSQL `rail_ops.train_trips` using an existing `route_id` from `rail_ops.routes`.
+  - Uses job parameter `batch_id` (`{{job.run_id}}`) with an atomic PostgreSQL transaction + `rail_ops.trip_generation_batches (batch_id TEXT PRIMARY KEY)` (`ON CONFLICT (batch_id) DO NOTHING`) so retrying the same batch inserts exactly one trip without altering `rail_ops.train_trips` schema.
+  - Uses parameterized SQL (`%s`) exclusively and omits `updated_at` from `INSERT` so PostgreSQL assigns `updated_at` automatically for `01_ingest_bronze` incremental `MERGE`.
+  - Authenticates unattended to the OAuth-only Lakebase branch via `WorkspaceClient().current_user.me().user_name` and `WorkspaceClient().postgres.generate_database_credential(endpoint=...)` with `sslmode="require"` (no manually copied tokens).
+  - Added automated local tests in `tests/test_generate_trips.py` and documented DAG, parameters, and auth setup in `docs/planning/implementation_plan.md`.
+  - Preserved `Notebooks/01_ingest_bronze.ipynb`, `Notebooks/02_transform_silver.ipynb`, `Notebooks/03_build_gold.ipynb`, `app/`, and `.aceconfig` untouched.
 
 ## Verification Status
 
 ### Local Verification (Completed — 2026-12-04)
 
-- **Automated tests:** `cd app && npm.cmd test` — **15/15 passing** (including restricted OAuth scope assertion and shared Vercel Node.js handler `GET`/`405` checks).
-- **Production build:** `cd app && npm.cmd run build` (`vite build`) — **passed** in 512ms (`dist/index.html`, CSS, JS bundle).
-- **Bundle secret scan:** Scanned all files under `app/dist/` — **0 references** to `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`, or `DATABRICKS_WAREHOUSE_ID`.
-- **Live Gold API verification (Express):** Local `GET http://localhost:8000/api/train-performance` returned HTTP `200`, `source: "gold"`, **6 trips**, **50% on-time rate** (`4` completed), trip `105` on `Central Line` (`2026-12-01`) marked `Late` (`12 min`), and `2` `null` delays preserved; `GET http://localhost:8000/` returned HTTP `200` serving `app/dist/index.html`.
-- **Live Gold API verification (Vercel function):** Direct invocation of `app/api/train-performance.js` against live Gold returned HTTP `200`, `source: "gold"`, `6` trips, and `Cache-Control: no-store`.
+- **Notebook unit tests:** `python -m unittest -v tests/test_generate_trips.py` — **5/5 passing** (batch_id validation, OAuth credential & endpoint host resolution, Silver `valid_trips` compliance across statuses, retry-safety on duplicate `batch_id`, parameterized SQL + PostgreSQL-assigned `updated_at`, identity and manual `trip_id` + optional `scheduled_departure` handling).
+- **Notebook format & AST validation:** Verified `Notebooks/00_generate_trips.ipynb` is valid `nbformat 4` JSON and all Python code cells parse cleanly with `ast.parse`.
+- **Existing app regression check:** `cd app && npm.cmd test` — **15/15 passing**; `app/` and `Notebooks/01..03` untouched.
+- **Databricks CLI local check:** Profile `retail-demo` refresh token is expired locally (`databricks auth login --profile retail-demo` required to inspect workspace objects from CLI).
 
-### Hosted Verification — Vercel Preview (Pending User Push & Deploy)
+### Live Workspace & Hosted Verification (Pending)
 
-- [ ] Push local `master` commits to GitHub.
-- [ ] Create/import Vercel project with **Root Directory** set to `app`, configure the 4 server-side Databricks environment variables for **Preview**, and trigger a Vercel Preview deployment.
-- [ ] Verify `GET https://<preview-url>/api/train-performance` returns HTTP `200`, `source: "gold"`, live Gold trips with `YYYY-MM-DD` dates, numeric delays, and preserved `null` delays.
-- [ ] Open `https://<preview-url>/` in a browser and verify `Total trips`, `On-time rate`, trip table (`—` for `null` delays), and Refresh button match the live Gold table without exposing credentials in client assets or network responses.
+- [ ] **Lakebase OAuth role & grants (`00_generate_trips`):** Register the Lakeflow Job's `Run as` identity in Lakebase via `databricks_create_role(...)`, create `rail_ops.trip_generation_batches`, and grant least-privilege `CONNECT` / `USAGE` / `SELECT` / `INSERT` / `UPDATE` / sequence privileges.
+- [ ] **Unattended JDBC check (`01_ingest_bronze` / `rail_prod_jdbc`):** Inspect `rail_prod_jdbc` in Catalog Explorer. Verify whether the workspace supports Unity Catalog JDBC OAuth M2M (`jdbc_oauth_m2m_connector`) or Lakebase-managed OAuth for unattended runs on the OAuth-only branch (if `rail_prod_jdbc` currently holds a manually pasted 1-hour OAuth token, scheduled runs will fail after 60 minutes).
+- [ ] **Lakeflow Job wiring & retry test:** Wire DAG `generate_trips → ingest_bronze → transform_silver → build_gold` with `batch_id={{job.run_id}}`, run once to confirm 1 new trip flows all the way to Gold, then re-run `00_generate_trips` with the same `batch_id` to confirm zero duplicate rows are created.
+- [ ] **Vercel Preview hosted verification:** Push to GitHub, deploy Preview (`Root Directory: app`, 4 server-side Databricks env vars), and verify `/` and `/api/train-performance` reflect new Gold trips on refresh.
 
 ## Current State
 
-- Local backend, React dashboard, and Vercel Preview configuration are implemented, tested, and committed locally on `master`.
-- Hosted Vercel Preview verification is recorded as **pending** until the user pushes to GitHub and deploys.
+- Milestones 1–4 are complete, locally verified, and committed on `master` (not pushed).
+- Ready for user to push to GitHub, complete the Lakebase OAuth & `rail_prod_jdbc` workspace checks, wire the 4-task Lakeflow Job, and deploy the Vercel Preview.
 
 ## Next Steps
 
-1. Push `master` commits to GitHub.
-2. Create the Vercel Preview deployment (Root Directory: `app`) with the 4 server-side Databricks environment variables.
-3. Run hosted verification on the Preview URL (both `/` dashboard and `/api/train-performance`), then record the result in `ACTIVE_CONTEXT.md`.
+1. Push local `master` commits to GitHub.
+2. Run the one-time Lakebase OAuth SQL setup for the Lakeflow Job's `Run as` identity and inspect `rail_prod_jdbc` for unattended OAuth support.
+3. Configure the 4-task Lakeflow Job (`generate_trips → ingest_bronze → transform_silver → build_gold`) and verify end-to-end execution + retry safety + Vercel Preview refresh.
 
 ## Blockers/Issues
 
-- None. `.aceconfig` and `Notebooks/` remain untouched.
+- Local `databricks` CLI refresh token (`retail-demo`) is expired, so live inspection of `rail_prod_jdbc`, Lakebase endpoint metadata, and `rail_ops.train_trips` columns could not run from this machine and must be verified in the workspace.

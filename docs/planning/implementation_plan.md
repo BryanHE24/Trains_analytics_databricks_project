@@ -1,9 +1,10 @@
 # Implementation Plan: Rail Analytics Databricks App (Live-Data-First)
 
-> **Status:** Draft (Pending Stakeholder Approval)
+> **Status:** In Progress (Tasks 1–2 & Vercel Prep Complete; Task 3 Lakeflow Trip Generator Added)
 > **Created:** 2026-12-03
+> **Last Updated:** 2026-12-04
 > **Author:** ACE Architect
-> **Target Repository:** `Trains_analytics_databricks_project` (`app/`)
+> **Target Repository:** `Trains_analytics_databricks_project` (`app/`, `Notebooks/`)
 
 ---
 
@@ -151,6 +152,102 @@ Verified from [Notebooks/02_transform_silver.ipynb](../../Notebooks/02_transform
   <complexity>M</complexity>
   <dependencies>Task 1</dependencies>
 </task>
+
+<task id="3">
+  <name>Add retry-safe train trip generator as first Lakeflow Job task</name>
+  <objective>
+    Create Notebooks/00_generate_trips.ipynb as the first task in the Lakeflow Job DAG
+    (generate_trips -> ingest_bronze -> transform_silver -> build_gold). Insert one
+    synthetic trip per run into PostgreSQL rail_ops.train_trips using an existing route
+    from rail_ops.routes, parameterized SQL, PostgreSQL-assigned updated_at, unattended
+    Lakebase OAuth authentication (WorkspaceClient().postgres.generate_database_credential),
+    and batch_id ({{job.run_id}}) retry-safety via an atomic PostgreSQL transaction.
+  </objective>
+  <files>
+    <create>Notebooks/00_generate_trips.ipynb</create>
+    <create>tests/test_generate_trips.py</create>
+    <modify>docs/planning/implementation_plan.md</modify>
+    <modify>docs/context/ACTIVE_CONTEXT.md</modify>
+  </files>
+  <tests>
+    <test>Batch ID validation rejects blank or unresolved "{{job.run_id}}" placeholders</test>
+    <test>Synthetic trip generator uses only existing route_id values and satisfies Silver valid_trips invariants</test>
+    <test>Running generate_trip_for_batch twice with the same batch_id inserts exactly one trip and returns already_exists on retry</test>
+    <test>All SQL queries use parameterized placeholders (%s) and INSERT never supplies updated_at</test>
+    <test>Lakebase OAuth connection resolver obtains user identity from WorkspaceClient().current_user.me() and mints a fresh OAuth token via w.postgres.generate_database_credential() without manual tokens</test>
+  </tests>
+  <acceptance_criteria>
+    <criterion>Notebooks/00_generate_trips.ipynb accepts batch_id ({{job.run_id}}), lakebase_endpoint, pg_database, and optional pg_host/pg_port widgets</criterion>
+    <criterion>Re-running the same batch_id creates exactly one row in rail_ops.train_trips without altering rail_ops.train_trips schema</criterion>
+    <criterion>PostgreSQL assigns updated_at on insert so 01_ingest_bronze.ipynb captures the new row incrementally</criterion>
+    <criterion>Existing notebooks (01_ingest_bronze, 02_transform_silver, 03_build_gold) and the Vercel app in app/ remain preserved</criterion>
+    <criterion>Lakeflow Job dependency chain (generate_trips -> ingest_bronze -> transform_silver -> build_gold) and OAuth setup steps are documented</criterion>
+  </acceptance_criteria>
+  <complexity>M</complexity>
+  <dependencies>None (Lakebase OAuth role grants and Lakeflow Job wiring required in workspace)</dependencies>
+</task>
+
+---
+
+## Lakeflow Job Orchestration & Lakebase Authentication (Task 3)
+
+### Task Dependency Order
+
+```text
+generate_trips (Notebooks/00_generate_trips.ipynb)
+      │
+      ▼
+ingest_bronze  (Notebooks/01_ingest_bronze.ipynb)
+      │
+      ▼
+transform_silver (Notebooks/02_transform_silver.ipynb)
+      │
+      ▼
+build_gold     (Notebooks/03_build_gold.ipynb)
+```
+
+### Job Parameters for `generate_trips`
+
+| Parameter | Value | Purpose |
+| --- | --- | --- |
+| `batch_id` | `{{job.run_id}}` | Retry-safe idempotency key per Lakeflow Job run |
+| `lakebase_endpoint` | `projects/<project-id>/branches/<branch-id>/endpoints/<endpoint-id>` | Target Lakebase Autoscaling endpoint resource path |
+| `pg_database` | `databricks_postgres` (or your Lakebase DB name) | Target PostgreSQL database containing `rail_ops` |
+| `pg_host` | Optional (leave blank to auto-resolve from `lakebase_endpoint`) | Explicit endpoint DNS override if needed |
+| `pg_port` | `5432` | PostgreSQL port |
+
+### Unattended Authentication Analysis (OAuth-Only Lakebase Branch)
+
+1. **`generate_trips` (`Notebooks/00_generate_trips.ipynb`) — Unattended OAuth Verified by SDK Design:**
+   - Inside a Lakeflow Job, `WorkspaceClient()` inherits the Job's `Run as` identity (recommended: a Databricks Service Principal; or the workspace user).
+   - On every run, the notebook resolves `w.current_user.me().user_name` as the Postgres role name and calls `w.postgres.generate_database_credential(endpoint=lakebase_endpoint)` to mint a fresh 60-minute OAuth database token dynamically. No token is ever copied manually or stored in Git/widgets.
+   - **One-time Lakebase SQL setup required for the Job `Run as` identity** (`<job-principal>` = Service Principal application/client ID UUID or user email):
+
+```sql
+CREATE EXTENSION IF NOT EXISTS databricks_auth;
+-- For a Service Principal (use 'USER' instead if running as a workspace user):
+SELECT databricks_create_role('<job-principal>', 'SERVICE_PRINCIPAL');
+
+CREATE TABLE IF NOT EXISTS rail_ops.trip_generation_batches (
+  batch_id TEXT PRIMARY KEY,
+  trip_id BIGINT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+GRANT CONNECT ON DATABASE databricks_postgres TO "<job-principal>";
+GRANT USAGE ON SCHEMA rail_ops TO "<job-principal>";
+GRANT SELECT ON TABLE rail_ops.routes TO "<job-principal>";
+GRANT SELECT, INSERT ON TABLE rail_ops.train_trips TO "<job-principal>";
+GRANT SELECT, INSERT, UPDATE ON TABLE rail_ops.trip_generation_batches TO "<job-principal>";
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA rail_ops TO "<job-principal>";
+```
+
+2. **`ingest_bronze` (`Notebooks/01_ingest_bronze.ipynb`) — Preserved Untouched; Live Workspace Check Required:**
+   - `01_ingest_bronze.ipynb` reads Lakebase through `.option("databricks.connection", "rail_prod_jdbc")` and is preserved unchanged.
+   - **Important OAuth-only branch caveat:** Lakebase OAuth database tokens expire after **60 minutes**. If `rail_prod_jdbc` was originally configured with a manually pasted OAuth token as a static password, scheduled unattended runs will fail once that token expires.
+   - **Required workspace check in Catalog Explorer → Connections → `rail_prod_jdbc`:**
+     - **If your workspace supports Unity Catalog JDBC OAuth M2M (`jdbc_oauth_m2m_connector`)** or Lakebase-managed OAuth on `rail_prod_jdbc`: configure `rail_prod_jdbc` to use OAuth M2M and grant `USE CONNECTION ON CONNECTION rail_prod_jdbc` to the Job's `Run as` identity. `01_ingest_bronze.ipynb` will run unattended with zero code changes.
+     - **If `rail_prod_jdbc` only supports static user/password and the branch remains strictly OAuth-only:** a static password connection cannot auto-rotate 1-hour OAuth tokens. Either enable a dedicated read-only native Postgres role solely for `rail_prod_jdbc` (if branch policy permits), or update `01_ingest_bronze.ipynb` in a follow-up task to mint an OAuth token per run via `w.postgres.generate_database_credential(...)` and pass it directly to `spark.read.format("jdbc")`.
 
 ---
 
